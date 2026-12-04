@@ -523,6 +523,8 @@ body.rec .stage.cine #cineCanvas{box-shadow:none}
       </div>
       <div class="field"><span class="lbl">Largura dos compassos</span>
         <div class="seg" id="segBarW"><button data-v="uniform" aria-pressed="true">Uniforme</button><button data-v="dorico" aria-pressed="false">Proporcional</button><button data-v="osmd" aria-pressed="false">Antigo</button></div>
+        <label for="barReg" style="margin-top:8px">Regularidade <output id="barRegOut">70%</output></label><input type="range" id="barReg" min="0" max="100" step="5" value="70">
+        <p class="hint">Quanto maior, mais parecidos ficam os compassos: os cheios encolhem um pouco e os vazios crescem, sem nunca apertar letra ou cifra.</p>
         <label for="barScale" style="margin-top:8px">Largura média <output id="barScaleOut">100%</output></label><input type="range" id="barScale" min="50" max="200" step="5" value="100">
         <div class="sprow"><label>Espaço da semínima <input type="number" id="spQ" min="2" max="10" step="0.25"> espaços</label>
           <label>Mínimo para notas curtas <input type="number" id="spMin" min="0.5" max="5" step="0.1"> espaços</label>
@@ -542,8 +544,8 @@ body.rec .stage.cine #cineCanvas{box-shadow:none}
         <p class="hint">No modo Editar, selecione qualquer pausa e aperte Delete para escondê-la.</p>
       </div>
       <div class="field"><span class="lbl">Largura dos compassos</span>
-        <div class="seg" id="segChordSpace"><button data-v="notes" aria-pressed="true">Pelas notas</button><button data-v="stretch" aria-pressed="false">Abrir espaço p/ cifras</button></div>
-        <p class="hint">Pelas notas: cifras longas (Gsus4, Bm7♭5) não alargam o compasso; elas só se afastam um pouco para não encostar.</p>
+        <div class="seg" id="segChordSpace"><button data-v="fit" aria-pressed="true">Caber as cifras</button><button data-v="notes" aria-pressed="false">Só pelas notas</button></div>
+        <p class="hint">Caber as cifras: o compasso abre só o necessário para as cifras ficarem lado a lado, sem invadir o próximo. Só pelas notas: as cifras não alargam o compasso.</p>
       </div>
       <div class="field"><span class="lbl">Cifras</span>
         <div class="seg" id="segChord"><button data-v="arial" aria-pressed="true">Arial Bold</button><button data-v="osmd" aria-pressed="false">Padrão</button></div>
@@ -750,8 +752,10 @@ const audio=$("audio");
 
 /* ---------- settings ---------- */
 const S = { mode:"horizontal", bg:"zeufg", zoom:100, playhead:33, hl:true, ov:true, ovSub:"ANÁLISE DE PARTITURA",
-  offset:0, tl:true, lineH:100, lineW:3, lineY:0, lineX:0, tapEvery:1, vid:"br", vidSize:28, volA:100, volS:60, volC:50, synth:true, click:false, rate:100, loop:false, loopA:1, loopB:4, hideEmpty:false, hideVoiceRests:true, mfont:"maestro", chord:"arial", head:100, glyph:100, chordSpace:"notes", lyricFont:"arial", lyricLines:"hide", noteSpace:100, barWidth:"uniform", barScale:100, spQ:4.5, spMin:1.6, spRatio:1.41, spLyr:true };
+  offset:0, tl:true, lineH:100, lineW:3, lineY:0, lineX:0, tapEvery:1, vid:"br", vidSize:28, volA:100, volS:60, volC:50, synth:true, click:false, rate:100, loop:false, loopA:1, loopB:4, hideEmpty:false, hideVoiceRests:true, mfont:"maestro", chord:"arial", head:100, glyph:100, chordSpace:"fit", lyricFont:"arial", lyricLines:"hide", noteSpace:100, barWidth:"uniform", barScale:100, barReg:70, spVer:2, spQ:4.5, spMin:1.6, spRatio:1.41, spLyr:true };
 try { Object.assign(S, JSON.parse(localStorage.getItem("pr.settings")||"{}")); } catch(e){}
+// spacing v2: chord symbols get room in the bar, bar widths kept regular
+if((S.spVer||0)<2){ S.chordSpace="fit"; S.barWidth="uniform"; S.barReg=70; S.spVer=2; }
 const save = () => { try { localStorage.setItem("pr.settings", JSON.stringify(S)); } catch(e){} };
 
 const BGS = { zeufg:{stage:"#0D1015",ink:"#EDEFF2",ink2:"#9AA3AE"}, paper:{stage:"#EEF0F2",ink:"#14181F",ink2:"#3A4352"}, chroma:{stage:"#00B140",ink:"#FFFFFF",ink2:"#F2FFF6"} };
@@ -823,21 +827,38 @@ try{ let P=opensheetmusicdisplay.VexFlowMusicSheetCalculator.prototype; while(P 
 /* Dorico's note spacing (from its Engraving Options): a crotchet gets 4 staff spaces, each doubling of the duration
    multiplies the space by sqrt(2), nothing gets less than 1.6 spaces; lyrics push the bar open when they need more
    (0.75 space between syllables, 1 space for a hyphen); 0.5 space before the bar line, 1.5 after it */
-const DSP={ lyrGap:0.75, hyph:1, before:0.5, after:1.5 };
+const DSP={ lyrGap:0.75, hyph:1, chordGap:1, before:0.5, after:1.5 };
 const dSpace=d=>Math.max(+S.spMin||1.6, (+S.spQ||4.5)*Math.pow(+S.spRatio||1.41, Math.log2(Math.max(1e-4,d)/0.25)));
+function hyAfter(e){ // a hyphen follows this syllable (begin/middle of a word)
+  if(!e) return false; const sy=e.syllabic||e.Syllabic; if(sy) return sy==="begin"||sy==="middle";
+  const W=e.word, L=W&&W.syllables; if(!L||L.length<2) return false;
+  const i=Number.isInteger(e.syllableIndex)?e.syllableIndex:L.indexOf(e); return i>=0&&i<L.length-1; }
 function barNeed(t, dur){
-  const on=new Map(); const lyr={};
+  const on=new Map(); const lyr={}, chd={};
   for(const g of t){ if(!g||!g.staffEntries) continue; const vis=!(g.ParentStaff&&g.ParentStaff.ParentInstrument&&g.ParentStaff.ParentInstrument.Visible===false); if(!vis) continue;
     for(const se of g.staffEntries){ const ts=se.relInMeasureTimestamp?se.relInMeasureTimestamp.RealValue:0; let short=Infinity;
       for(const ve of se.graphicalVoiceEntries||[]) for(const n of ve.notes||[]){ const L=n.sourceNote&&n.sourceNote.Length; if(L&&L.RealValue>0) short=Math.min(short,L.RealValue); }
       on.set(ts, Math.min(on.get(ts)??Infinity, short));
+      if(S.chordSpace==="fit") for(const c of se.graphicalChordContainers||[]){ const l=c.graphicalLabel||c.GraphicalLabel, ps=l&&l.PositionAndShape; if(!ps) continue;
+        (chd[g.ParentStaff&&g.ParentStaff.idInMusicSheet||0]=chd[g.ParentStaff&&g.ParentStaff.idInMusicSheet||0]||[]).push({ts, w:Math.max(0,ps.BorderRight-ps.BorderLeft)}); }
       for(const le of se.lyricsEntries||[]){ const lab=le.graphicalLabel, ps=lab&&lab.PositionAndShape; if(!ps) continue; const v=(g.ParentStaff&&g.ParentStaff.idInMusicSheet||0)+":"+(le.lyricsEntry&&le.lyricsEntry.verseNumber||1);
-        (lyr[v]=lyr[v]||[]).push({ts, w:Math.max(0,ps.BorderRight-ps.BorderLeft), hy:!!(le.lyricsEntry&&le.lyricsEntry.word&&le.lyricsEntry.word.syllables&&le.lyricsEntry.word.syllables.length>1)}); } } }
-  const ts=[...on.keys()].sort((a,b)=>a-b); let w=0;
-  ts.forEach((x,k)=>{ const nx=k+1<ts.length?ts[k+1]:dur; const d=Math.max(1e-4, nx-x); const own=on.get(x); w+=dSpace(Math.min(d, isFinite(own)?Math.max(d,own):d)); });
+        (lyr[v]=lyr[v]||[]).push({ts, w:Math.max(0,ps.BorderRight-ps.BorderLeft), hy:hyAfter(le.lyricsEntry)}); } } }
+  const ts=[...on.keys()].sort((a,b)=>a-b); let w=0; const pos=new Map();
+  const vw=[]; // where the drawing engine actually puts the notes: flatter than the ideal spacing (about 1.2x per doubled value)
+  ts.forEach((x,k)=>{ const nx=k+1<ts.length?ts[k+1]:dur; const d=Math.max(1e-4, nx-x); const own=on.get(x); const dd=Math.min(d, isFinite(own)?Math.max(d,own):d); w+=dSpace(dd); vw.push(Math.pow(1.2, Math.log2(Math.max(1e-4,dd)/0.25))); });
   if(!ts.length) w=dSpace(dur);
-  let lw=0; for(const k in lyr){ const L=lyr[k].sort((a,b)=>a.ts-b.ts); let s=0; L.forEach((e,j)=>{ s+=(j===0||j===L.length-1)?e.w*0.5+e.w*0.5:e.w; if(j) s+=DSP.lyrGap+(L[j-1].hy?DSP.hyph:0); }); lw=Math.max(lw,s); }
-  return { ideal:w+DSP.before+DSP.after, lyr:(lw&&S.spLyr!==false)?lw+DSP.before+DSP.after:0 };
+  { const vs=vw.reduce((a,b)=>a+b,0)||1; let acc=0; ts.forEach((x,k)=>{ pos.set(x, DSP.before+w*acc/vs); acc+=vw[k]; }); }
+  const total=w+DSP.before+DSP.after;
+  /* text under/over the notes: the notes sit where the spacing above puts them, so find how much the whole bar must
+     open for every syllable / chord symbol to clear the next one (lyrics are centred on their note, chords left-aligned) */
+  let f=1; const P=x=>pos.has(x)?pos.get(x):DSP.before;
+  if(S.spLyr!==false) for(const k in lyr){ const L=lyr[k].sort((a,b)=>a.ts-b.ts);
+    for(let j=1;j<L.length;j++){ const dx=P(L[j].ts)-P(L[j-1].ts); const req=L[j-1].w/2+L[j].w/2+DSP.lyrGap+(L[j-1].hy?DSP.hyph:0); if(dx>0) f=Math.max(f, req/dx); else f=Math.max(f, (total+req)/total); }
+    const e=L[L.length-1]; if(e){ const room=total-P(e.ts); if(room>0) f=Math.max(f, (e.w/2+DSP.after*0.5)/room); } }
+  for(const k in chd){ const L=chd[k].sort((a,b)=>a.ts-b.ts);
+    for(let j=1;j<L.length;j++){ const dx=P(L[j].ts)-P(L[j-1].ts); const req=L[j-1].w+DSP.chordGap; if(dx>0) f=Math.max(f, req/dx); }
+    const e=L[L.length-1]; if(e){ const room=total-P(e.ts); if(room>0) f=Math.max(f, (e.w+DSP.chordGap*0.5)/room); } }
+  return { ideal:total, lyr:f>1?total*Math.min(f,8):0 };
 }
 function shapeBarWidths(gms){
   const ML=gms.MeasureList||[], SM=gms.ParentMusicSheet.SourceMeasures, idx=new Map(SM.map((m,i)=>[m,i]));
@@ -845,13 +866,16 @@ function shapeBarWidths(gms){
     rows.push({t, sm, i:idx.get(sm), w:g.minimumStaffEntriesWidth||0, d:Math.max(1/16, sm.Duration?sm.Duration.RealValue:1), multi:!!g.isReducedToMultiRest||!!sm.isReducedToMultiRest}); }
   BW.nat=rows.map(r=>r.w);
   const sc=(S.barScale||100)/100, ns=(S.noteSpace||100)/100;
-  if(S.barWidth!=="osmd") for(const r of rows){ if(r.multi) continue; const b=barNeed(r.t, r.d); r.ideal=b.ideal*ns; r.need=Math.max(r.ideal, b.lyr); }
+  if(S.barWidth!=="osmd") for(const r of rows){ if(r.multi) continue; const b=barNeed(r.t, r.d); r.ideal=b.ideal*ns; r.lyr0=b.lyr; r.need=Math.max(r.ideal, b.lyr); }
   let T=0;
   if(S.barWidth==="uniform"){ const per=rows.filter(r=>r.need && !r.sm.ImplicitMeasure).map(r=>r.need/r.d).sort((a,b)=>a-b); if(per.length) T=per[Math.floor(per.length/2)]; }
+  // regularity: 100% = every bar the same width, 0% = each bar its own size; text (lyrics, chords) never gets squeezed
+  const reg=Math.max(0,Math.min(100, S.barReg??70))/100;
   BW.T=T;
   for(const r of rows){
     let w=r.w;
-    if(r.need){ w = S.barWidth==="uniform" ? Math.max(T*r.d*(r.sm.ImplicitMeasure?0.8:1), r.need)*sc : r.need*sc; }
+    if(r.need){ if(S.barWidth==="uniform"){ const tgt=T*r.d*(r.sm.ImplicitMeasure?0.8:1), soft=tgt*Math.pow(Math.max(1e-3,r.need/tgt), 1-reg);
+        w=Math.max(soft, r.lyr0||0, r.ideal*0.7)*sc; } else w=r.need*sc; }
     else if(!r.multi) w=r.w*sc;
     const u=BW.user[r.i]; if(u) w*=u;
     for(const g of r.t) if(g) g.minimumStaffEntriesWidth=w;
@@ -1786,6 +1810,7 @@ seg("segChordSpace","chordSpace",()=>render());
 seg("segLyric","lyricFont",()=>render());
 seg("segLyrLines","lyricLines",()=>render());
 seg("segBarW","barWidth",()=>render());
+let rbg; rng("barReg","barReg","barRegOut",v=>v+"%",()=>{ clearTimeout(rbg); rbg=setTimeout(render,300); });
 let rbs; rng("barScale","barScale","barScaleOut",v=>v+"%",()=>{ clearTimeout(rbs); rbs=setTimeout(render,300); });
 (function(){ let tm; const go=()=>{ clearTimeout(tm); tm=setTimeout(render,350); };
   const num=(id,key,lo,hi)=>{ const el=$(id); el.value=S[key]; el.addEventListener("change",()=>{ let v=parseFloat(String(el.value).replace(",",".")); if(!isFinite(v)) v=S[key]; v=Math.max(lo,Math.min(hi,v)); S[key]=v; el.value=v; save(); go(); }); };
