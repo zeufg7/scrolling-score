@@ -926,6 +926,10 @@ function styleDynamic(g){
 }
 function styleEngraving(){
   const gs=osmd.GraphicSheet; if(!gs) return;
+  // a clef change on one staff makes the engraver put invisible copies at the end of that bar on every other staff
+  // (only to keep them aligned); our ink colour would paint them, so drop them once the layout is done
+  host.querySelectorAll('svg [fill="#12345600" i], svg [stroke="#12345600" i]').forEach(e=>e.remove());
+  host.querySelectorAll('svg path, svg rect').forEach(e=>{ const f=(e.style&&e.style.fill)||""; if(/rgba\(18, 52, 86, 0\)/.test(f)) e.remove(); });
   // notes and rests marked print-object="no" (hidden voice rests): the engraver still draws some of them
   for(const row of gs.MeasureList) for(const m of row||[]){ if(!m) continue; for(const se of m.staffEntries||[]) for(const ve of se.graphicalVoiceEntries||[]) for(const n of ve.notes||[]){ if(n.sourceNote && n.sourceNote.PrintObject===false){ let g=null; try{ g=n.getSVGGElement&&n.getSVGGElement(); }catch(e){} if(!g && ve.vfStaveNote && ve.vfStaveNote.attrs) g=document.getElementById("vf-"+ve.vfStaveNote.attrs.id); if(g){ g.setAttribute("visibility","hidden"); g.setAttribute("display","none"); g.style.display="none"; } } } }
   if(S.lyricFont!=="osmd") host.querySelectorAll("svg g.lyrics text").forEach(t=>{ t.setAttribute("font-family","Arial, Helvetica, sans-serif"); t.setAttribute("font-weight","bold"); });
@@ -993,8 +997,25 @@ function tsToSec(ts){
 
 /* Dorico/Cubase export the bars inside a multi-bar rest as empty measures. Give each one a whole-bar rest so it keeps its length. */
 let xmlTempos=[], xmlDoc=null;
+/* clef changes: a <clef> with no staff number belongs to staff 1 (MusicXML), but the engraver would put it on every staff
+   of the part; and a "change" to the clef the staff already has only clutters the score (and can confuse the reader) */
+function tidyClefs(doc){
+  for(const part of doc.getElementsByTagName("part")){
+    let staves=1; const cur={};
+    for(const m of part.getElementsByTagName("measure")) for(const at of m.getElementsByTagName("attributes")){
+      const sv=at.getElementsByTagName("staves")[0]; if(sv){ const v=parseInt(sv.textContent,10); if(v>0) staves=v; }
+      for(const c of [...at.getElementsByTagName("clef")]){
+        let n=c.getAttribute("number"); if(!n){ n="1"; if(staves>1) c.setAttribute("number","1"); }
+        const tx=t=>{ const e=c.getElementsByTagName(t)[0]; return e?e.textContent.trim():""; };
+        const k=tx("sign")+"|"+(tx("line")||(tx("sign")==="G"?"2":tx("sign")==="F"?"4":tx("sign")==="C"?"3":""))+"|"+(tx("clef-octave-change")||"0");
+        if(cur[n]===k) c.remove(); else cur[n]=k;
+      }
+    }
+  }
+}
 function prepareDoc(doc){
   xmlTempos=[];
+  try{ tidyClefs(doc); }catch(e){ console.warn(e); }
   let changed=0;
   const parts=doc.getElementsByTagName("part");
   if(parts[0]) [...parts[0].getElementsByTagName("measure")].forEach((m,i)=>{ for(const snd of m.getElementsByTagName("sound")){ const t=parseFloat(snd.getAttribute("tempo")); if(t>0){ xmlTempos[i]=t; break; } } });
